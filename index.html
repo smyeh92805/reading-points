@@ -203,7 +203,7 @@ function loginView(){
     <img class="logo" src="logo.png" alt="" onerror="this.style.display='none'">
     <h1 class="zh">皇家大衛英文閱讀集點站</h1>
     <div class="sub zh">每天一篇英文閱讀 · 讀完作答就能集點數</div>
-    <div class="field zh"><label>姓名</label><input id="inName" placeholder="請輸入你的姓名（例：王小明）" autocomplete="off"></div>
+    <div class="field zh"><label>中文姓名</label><input id="inName" placeholder="請輸入你的中文姓名（例：王小明）" autocomplete="off"></div>
     <div class="field zh"><label>班級代碼</label><input id="inCode" placeholder="老師給的班級代碼" autocomplete="off"></div>
     <div class="err zh" id="loginErr"></div>
     <div style="text-align:center"><button class="btn" onclick="login()">登入開始閱讀</button></div>
@@ -211,14 +211,14 @@ function loginView(){
     <div class="howto zh">
       <b>怎麼玩？</b> 共 100 個單元：初級 50 單元、中級 50 單元。每個單元先讀文章、看單字與文法，再完成 5 題閱讀測驗＋5 題單字題。答對 1 題得 ${CFG.pointsPerQuestion} 點，10 題全對再加 ${CFG.perfectBonus} 點！每個單元第一次作答才計分，之後可以再練習。
     </div>
-    <p class="muted zh" style="text-align:center;margin-top:14px">${hasSheet()?'成績會自動上傳到老師的紀錄表，請每次都用同一個姓名登入。':'點數會記錄在這台裝置的瀏覽器中，請固定使用同一台裝置與同一個姓名登入。'}</p>
+    <p class="muted zh" style="text-align:center;margin-top:14px">${hasSheet()?'成績會自動上傳到老師的紀錄表，請每次都用同一個中文姓名登入。':'點數會記錄在這台裝置的瀏覽器中，請固定使用同一台裝置與同一個中文姓名登入。'}</p>
   </div>`;
 }
 function login(){
   const name = $('#inName').value.trim();
   const code = $('#inCode').value.trim().toUpperCase();
   const err = $('#loginErr');
-  if(!name){ err.textContent='請輸入姓名'; return; }
+  if(!name){ err.textContent='請輸入中文姓名'; return; }
   if(code === String(CFG.teacherCode).toUpperCase()){ view={page:'teacher'}; render(); return; }
   const cls = CFG.classCodes[code];
   if(!cls){ err.textContent='班級代碼不正確，請向老師確認'; return; }
