@@ -245,18 +245,59 @@ function normTime(t){
   const d = new Date(t); if(isNaN(d)) return t;
   try{ return d.toLocaleString('sv-SE',{timeZone:'Asia/Taipei',hour12:false}).replace('T',' ').slice(0,19); }catch(e){ return t; }
 }
+/* 交卷紀錄先放進本機「待上傳」佇列，成功送到試算表才移除；失敗的下次開網站會自動補傳 */
+const OUTBOX = 'rdlab:outbox';
+function outboxLoad(){ try{ return JSON.parse(localStorage.getItem(OUTBOX)) || []; }catch(e){ return []; } }
+function outboxSave(a){ try{ localStorage.setItem(OUTBOX, JSON.stringify(a)); }catch(e){} }
+function deviceInfo(){
+  const ua = navigator.userAgent;
+  const os = /iPhone|iPad/.test(ua) ? 'iOS' : /Android/.test(ua) ? 'Android' : /Windows/.test(ua) ? 'Windows' : /Mac/.test(ua) ? 'Mac' : '其他';
+  const br = /Line\//.test(ua) ? 'LINE' : /FBAN|FBAV|Instagram/.test(ua) ? 'FB/IG' : /EdgA?\//.test(ua) ? 'Edge' : /CriOS|Chrome\//.test(ua) ? 'Chrome' : /Safari\//.test(ua) ? 'Safari' : /Firefox/.test(ua) ? 'Firefox' : '其他';
+  return os + '・' + br + (navigator.onLine === false ? '・離線' : '');
+}
+function queueRecord(rec){
+  rec.cid = rec.cid || (Date.now().toString(36) + Math.random().toString(36).slice(2,8));
+  rec.ua = deviceInfo(); rec.fails = rec.fails || 0;
+  const box = outboxLoad(); box.push(rec); outboxSave(box);
+}
 async function sheetPost(rec){
-  if(!hasSheet()) return false;
+  if(!hasSheet()) return {ok:false, error:'尚未設定試算表'};
+  let err = '';
   try{
     const r = await fetch(CFG.sheetUrl, {method:'POST', redirect:'follow', headers:{'Content-Type':'text/plain;charset=utf-8'}, body:JSON.stringify(rec)});
-    const d = await r.json(); return !!d.ok;
-  }catch(e){ return false; }
+    const d = await r.json(); if(d.ok) return {ok:true}; err = d.error || '後端錯誤';
+  }catch(e){ err = 'POST ' + (e && e.message || e); }
+  /* 有些手機瀏覽器 POST 會失敗，改用 GET 再送一次（需要 v3 後端） */
+  try{
+    const d = await sheetGet({action:'submit', data:JSON.stringify(rec)});
+    if(d.saved) return {ok:true};
+    err += '；後端尚未更新為 v3';
+  }catch(e){ err += '；GET ' + (e && e.message || e); }
+  return {ok:false, error:err};
+}
+let flushing = false;
+async function flushOutbox(){
+  if(!hasSheet() || flushing) return null;
+  flushing = true;
+  let sent = 0, err = '';
+  try{
+    for(const rec of outboxLoad()){
+      const res = await sheetPost(rec);
+      if(res.ok){ outboxSave(outboxLoad().filter(x=>x.cid!==rec.cid)); sent++; }
+      else {
+        err = res.error;
+        outboxSave(outboxLoad().map(x=>x.cid===rec.cid ? Object.assign(x, {fails:(x.fails||0)+1, lastErr:String(err).slice(0,200)}) : x));
+        break;
+      }
+    }
+  } finally { flushing = false; }
+  return {sent, left: outboxLoad().length, err};
 }
 /* 從試算表還原學生的點數（以試算表為準，與本機合併）*/
 async function syncFromSheet(){
   if(!hasSheet() || !session) return;
   try{
-    const d = await sheetGet({action:'student', name:session.name, code:session.code});
+    const d = await sheetGet({action:'student', name:session.name, code:session.code, ua:deviceInfo()});
     let changed = false;
     for(const r of d.records){
       const cur = state.units[r.unit];
@@ -268,7 +309,22 @@ async function syncFromSheet(){
       state.points = Object.values(state.units).reduce((a,x)=>a+(x.score||0)+(x.bonus||0),0);
       save(); if(view.page==='home') render(); toast('已從雲端同步你的點數');
     }
+    /* 本機有完成、但老師紀錄表沒有的單元 → 補傳 */
+    const cloud = new Set(d.records.filter(r=>r.counted).map(r=>r.unit));
+    const queued = new Set(outboxLoad().filter(x=>x.counted && x.name===session.name && x.code===session.code).map(x=>x.unit));
+    let n = 0;
+    for(const [id, x] of Object.entries(state.units)){
+      if(x.best==null || cloud.has(id) || queued.has(id)) continue;
+      const u = UNITS.find(v=>v.id===id); if(!u) continue;
+      queueRecord({name:session.name, code:session.code, className:session.className, level:u.level, unit:u.id, title:u.title,
+        correct:Math.round((x.score||0)/CFG.pointsPerQuestion), score:x.score||0, bonus:x.bonus||0, counted:true, backfill:x.date||''});
+      n++;
+    }
+    if(n) console.log('backfill queued', n);
   }catch(e){ console.warn('sync failed', e); }
+  const r = await flushOutbox();
+  if(r && r.sent) toast(`已把 ${r.sent} 筆紀錄補傳到老師的紀錄表`);
+  else if(r && r.left) toast(`還有 ${r.left} 筆紀錄沒上傳成功，下次開網站會再試（${r.err}）`);
 }
 function logout(){ session=null; try{ sessionStorage.removeItem('rdlab:session'); }catch(e){} view={page:'login'}; render(); }
 function goHome(){ view={page:'home'}; render(); }
@@ -455,8 +511,8 @@ function submitQuiz(){
   render();
   if(counted) toast(`＋${score+bonus} 點！累積 ${state.points} 點`);
   if(hasSheet()){
-    sheetPost({name:session.name, code:session.code, className:session.className, level:u.level, unit:u.id, title:u.title, correct, score, bonus, counted})
-      .then(ok=>{ if(!ok) toast('雲端紀錄暫時無法寫入，點數已先存在本機'); });
+    queueRecord({name:session.name, code:session.code, className:session.className, level:u.level, unit:u.id, title:u.title, correct, score, bonus, counted});
+    flushOutbox().then(r=>{ if(r && r.left) toast(`雲端紀錄暫時無法寫入，已先存在本機，下次開網站會自動補傳（${r.err}）`); });
   }
 }
 function retry(){ view.answers={}; view.graded=null; view.step=3; render(); }
@@ -465,6 +521,7 @@ function retry(){ view.answers={}; view.graded=null; view.step=3; render(); }
 (function init(){
   try{ const s = sessionStorage.getItem('rdlab:session'); if(s){ session = JSON.parse(s); if(CFG.classCodes[session.code]){ load(); view={page:'home'}; } else session=null; } }catch(e){}
   render();
+  if(session) syncFromSheet(); else flushOutbox();
 })();
 </script>
 </body>
