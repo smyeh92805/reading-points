@@ -164,11 +164,11 @@ table.tl th,table.tl td{border-bottom:1px solid var(--line);padding:6px 8px;text
 <div class="footer zh">皇家大衛補習班 · 全民英檢系列 · 每天一篇英文閱讀，讓進步成為習慣 · <span id="ver"></span></div>
 
 <!-- 更新網站時：APP_VER、version.json、下面兩個 ?v= 一起改成同一個版本號 -->
-<script src="config.js?v=3.3"></script>
-<script src="units.js?v=3.3"></script>
+<script src="config.js?v=3.4"></script>
+<script src="units.js?v=3.4"></script>
 <script>
 /* ===================== 版本 ===================== */
-const APP_VER = '3.3';   // 必須和 version.json 的 ver 相同
+const APP_VER = '3.4';   // 必須和 version.json 的 ver 相同
 
 /* ===================== 資料與工具 ===================== */
 const CFG = window.SITE_CONFIG;
@@ -181,6 +181,17 @@ let session = null;   // {name, code, className}
 let state = {};       // {points, units:{id:{score,bonus,best,tries,date}}}
 let view = {page:'login'};
 
+/* 限時活動獎勵（config.js 的 specialBonus；時間為台灣時間） */
+function twTime(s){ return Date.parse(String(s).trim().replace(' ','T') + ':00+08:00'); }
+function activeRules(level, when){
+  const t = when || Date.now();
+  return (CFG.specialBonus || []).filter(r => session && (r.codes||[]).map(x=>String(x).toUpperCase()).includes(session.code)
+    && (!level || r.level === level) && t >= twTime(r.from) && t < twTime(r.to));
+}
+function perfectBonusFor(level, when){
+  const r = activeRules(level, when);
+  return r.length ? Math.max(...r.map(x=>x.perfectBonus)) : CFG.perfectBonus;
+}
 function storeKey(){ return 'rdlab:' + session.code + ':' + session.name; }
 function load(){
   try{ state = JSON.parse(localStorage.getItem(storeKey())) || {points:0, units:{}}; }catch(e){ state = {points:0, units:{}}; }
@@ -315,6 +326,8 @@ async function syncFromSheet(manual){
       if(r.counted && !(cur && cur.best!=null)){
         state.units[r.unit] = {score:r.score, bonus:r.bonus, best:r.correct, tries:1, date:r.time.slice(0,10)}; changed = true;
       } else if(cur && cur.best!=null && r.correct > cur.best){ cur.best = r.correct; changed = true; }
+      /* 計分以老師紀錄表為準（例如活動獎勵、老師手動調整） */
+      if(r.counted && cur && cur.best!=null && (cur.score !== r.score || cur.bonus !== r.bonus)){ cur.score = r.score; cur.bonus = r.bonus; changed = true; }
     }
     if(changed){
       state.points = Object.values(state.units).reduce((a,x)=>a+(x.score||0)+(x.bonus||0),0);
@@ -623,9 +636,9 @@ function submitQuiz(){
   const counted = !(rec && rec.best!=null);
   let score=0, bonus=0;
   if(counted){
-    score = correct*CFG.pointsPerQuestion; bonus = correct===10 ? CFG.perfectBonus : 0;
+    score = correct*CFG.pointsPerQuestion; bonus = correct===10 ? perfectBonusFor(u.level) : 0;
     state.points += score + bonus;
-    state.units[u.id] = {score, bonus, best:correct, tries:1, date:today()};
+    state.units[u.id] = {score, bonus, best:correct, tries:1, date:today(), at:Date.now()};
   } else {
     rec.tries = (rec.tries||1)+1; rec.best = Math.max(rec.best, correct);
   }
