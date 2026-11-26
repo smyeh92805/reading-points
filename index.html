@@ -161,11 +161,15 @@ table.tl th,table.tl td{border-bottom:1px solid var(--line);padding:6px 8px;text
 
 <main class="wrap" id="app"></main>
 <div class="toast" id="toast"></div>
-<div class="footer zh">皇家大衛補習班 · 全民英檢系列 · 每天一篇英文閱讀，讓進步成為習慣</div>
+<div class="footer zh">皇家大衛補習班 · 全民英檢系列 · 每天一篇英文閱讀，讓進步成為習慣 · <span id="ver"></span></div>
 
-<script src="config.js"></script>
-<script src="units.js"></script>
+<!-- 更新網站時：APP_VER、version.json、下面兩個 ?v= 一起改成同一個版本號 -->
+<script src="config.js?v=3.3"></script>
+<script src="units.js?v=3.3"></script>
 <script>
+/* ===================== 版本 ===================== */
+const APP_VER = '3.3';   // 必須和 version.json 的 ver 相同
+
 /* ===================== 資料與工具 ===================== */
 const CFG = window.SITE_CONFIG;
 const UNITS = window.UNITS;
@@ -178,7 +182,11 @@ let state = {};       // {points, units:{id:{score,bonus,best,tries,date}}}
 let view = {page:'login'};
 
 function storeKey(){ return 'rdlab:' + session.code + ':' + session.name; }
-function load(){ try{ state = JSON.parse(localStorage.getItem(storeKey())) || {points:0, units:{}}; }catch(e){ state = {points:0, units:{}}; } }
+function load(){
+  try{ state = JSON.parse(localStorage.getItem(storeKey())) || {points:0, units:{}}; }catch(e){ state = {points:0, units:{}}; }
+  /* 找回存在其他鑰匙（例如舊版）裡、同一個姓名的紀錄，合併後交給補傳 */
+  try{ const got = recoverLocal(); if(got) setTimeout(()=>toast(`已在這台裝置找回 ${got} 個單元的紀錄，稍後自動上傳`), 2800); }catch(e){}
+}
 function save(){ try{ localStorage.setItem(storeKey(), JSON.stringify(state)); }catch(e){ toast('無法儲存進度（瀏覽器儲存空間被停用）'); } }
 function toast(msg){ const t=$('#toast'); t.textContent=msg; t.classList.add('show'); clearTimeout(t._t); t._t=setTimeout(()=>t.classList.remove('show'),2600); }
 function today(){ const d=new Date(); return d.getFullYear()+'-'+String(d.getMonth()+1).padStart(2,'0')+'-'+String(d.getDate()).padStart(2,'0'); }
@@ -194,6 +202,7 @@ function render(){
   else if(view.page==='teacher'){ app.innerHTML = teacherView(); if(hasSheet()) loadAllRecords(); }
   else if(view.page==='home') app.innerHTML = homeView();
   else if(view.page==='unit') app.innerHTML = unitView();
+  else if(view.page==='rescue') app.innerHTML = rescueView();
   window.scrollTo(0,0);
 }
 
@@ -251,9 +260,9 @@ function outboxLoad(){ try{ return JSON.parse(localStorage.getItem(OUTBOX)) || [
 function outboxSave(a){ try{ localStorage.setItem(OUTBOX, JSON.stringify(a)); }catch(e){} }
 function deviceInfo(){
   const ua = navigator.userAgent;
-  const os = /iPhone|iPad/.test(ua) ? 'iOS' : /Android/.test(ua) ? 'Android' : /Windows/.test(ua) ? 'Windows' : /Mac/.test(ua) ? 'Mac' : '其他';
+  const os = /iPhone|iPad/.test(ua) ? 'iOS' : /Android/.test(ua) ? 'Android' : /Windows/.test(ua) ? 'Windows' : /Mac/.test(ua) ? 'Mac' : /CrOS/.test(ua) ? 'ChromeOS' : /Linux/.test(ua) ? 'Linux' : '其他';
   const br = /Line\//.test(ua) ? 'LINE' : /FBAN|FBAV|Instagram/.test(ua) ? 'FB/IG' : /EdgA?\//.test(ua) ? 'Edge' : /CriOS|Chrome\//.test(ua) ? 'Chrome' : /Safari\//.test(ua) ? 'Safari' : /Firefox/.test(ua) ? 'Firefox' : '其他';
-  return os + '・' + br + (navigator.onLine === false ? '・離線' : '');
+  return os + '・' + br + '・v' + APP_VER + (navigator.onLine === false ? '・離線' : '');
 }
 function queueRecord(rec){
   rec.cid = rec.cid || (Date.now().toString(36) + Math.random().toString(36).slice(2,8));
@@ -293,11 +302,13 @@ async function flushOutbox(){
   } finally { flushing = false; }
   return {sent, left: outboxLoad().length, err};
 }
-/* 從試算表還原學生的點數（以試算表為準，與本機合併）*/
-async function syncFromSheet(){
+/* 從試算表還原學生的點數（以試算表為準，與本機合併），並把本機有、雲端沒有的單元補傳 */
+async function syncFromSheet(manual){
   if(!hasSheet() || !session) return;
   try{
-    const d = await sheetGet({action:'student', name:session.name, code:session.code, ua:deviceInfo()});
+    const localDone = Object.values(state.units).filter(x=>x.best!=null).length;
+    const d = await sheetGet({action:'student', name:session.name, code:session.code, ua:deviceInfo(),
+                              ver:APP_VER, local:localDone, pending:outboxLoad().length});
     let changed = false;
     for(const r of d.records){
       const cur = state.units[r.unit];
@@ -325,7 +336,79 @@ async function syncFromSheet(){
   const r = await flushOutbox();
   if(r && r.sent) toast(`已把 ${r.sent} 筆紀錄補傳到老師的紀錄表`);
   else if(r && r.left) toast(`還有 ${r.left} 筆紀錄沒上傳成功，下次開網站會再試（${r.err}）`);
+  else if(manual) toast('紀錄都已上傳，沒有缺漏 👍');
 }
+
+/* ===================== 救援：找回舊版或不同鑰匙存的本機紀錄（只讀取、不刪除） ===================== */
+const normKey = s => String(s||'').replace(/\s+/g,'').toUpperCase();
+function bestOf(x){
+  if(!x) return null;
+  if(x.best!=null) return x.best;
+  if(x.score!=null) return Math.round(x.score / CFG.pointsPerQuestion);
+  return null;
+}
+function localCandidates(){
+  const out = [];
+  try{
+    for(let i=0;i<localStorage.length;i++){
+      const k = localStorage.key(i);
+      if(!k || k===OUTBOX || k==='rdlab:session') continue;
+      try{
+        const v = JSON.parse(localStorage.getItem(k));
+        if(v && v.units && typeof v.units==='object'){
+          const n = Object.values(v.units).filter(x=>bestOf(x)!=null).length;
+          if(n) out.push({key:k, n, data:v});
+        }
+      }catch(e){}
+    }
+  }catch(e){}
+  return out;
+}
+function recoverLocal(){
+  if(!session) return 0;
+  const me = storeKey(), nm = normKey(session.name);
+  let got = 0;
+  for(const c of localCandidates()){
+    if(c.key===me) continue;
+    const segs = c.key.split(/[:|_\-]/).map(normKey);
+    if(!segs.includes(nm) && !normKey(c.key).endsWith(nm)) continue;   // 只合併同一個姓名的紀錄
+    for(const [id,x] of Object.entries(c.data.units)){
+      const best = bestOf(x); if(best==null) continue;
+      const cur = state.units[id];
+      if(!cur || cur.best==null){
+        state.units[id] = {score:x.score||0, bonus:x.bonus||0, best, tries:x.tries||1, date:x.date||''}; got++;
+      } else if(best > cur.best){ cur.best = best; }
+    }
+  }
+  if(got){
+    state.points = Object.values(state.units).reduce((a,x)=>a+(x.score||0)+(x.bonus||0),0);
+    save();
+  }
+  return got;
+}
+function rescueView(){
+  const list = localCandidates(), box = outboxLoad();
+  const dump = JSON.stringify({ver:APP_VER, ua:deviceInfo(), at:new Date().toISOString(),
+                               stores:list.map(c=>({key:c.key, data:c.data})), outbox:box});
+  return `<div class="card zh">
+    <h1 style="color:var(--navy)">本機紀錄救援</h1>
+    <p class="muted">以下是這台裝置、這個瀏覽器裡存的所有閱讀紀錄。此頁只讀取，不會修改或刪除任何資料。</p>
+    ${list.length ? `<table class="tl"><tr><th>儲存位置</th><th>完成單元數</th><th>點數</th></tr>
+      ${list.map(c=>`<tr><td>${esc(c.key)}</td><td>${c.n}</td><td>${esc(c.data.points!=null?c.data.points:'—')}</td></tr>`).join('')}</table>`
+      : '<p>這個瀏覽器裡沒有找到任何紀錄。（如果學生平常用別的 App 或瀏覽器開，請到那裡開這一頁）</p>'}
+    <p>待上傳佇列：${box.length} 筆</p>
+    <p><b>請按下面的按鈕複製，貼到 LINE 傳給老師備份：</b></p>
+    <textarea id="dump" readonly>${esc(dump)}</textarea>
+    <div class="actions"><button class="btn" onclick="copyDump()">複製全部內容</button>
+      <button class="btn ghost" onclick="location.href=location.pathname">回到登入頁</button></div>
+  </div>`;
+}
+function copyDump(){
+  const t = $('#dump'); t.select(); t.setSelectionRange(0, t.value.length);
+  const fallback = ()=>{ try{ document.execCommand('copy'); toast('已複製，請貼到 LINE 傳給老師'); }catch(e){ toast('請長按文字框，手動全選複製'); } };
+  try{ navigator.clipboard.writeText(t.value).then(()=>toast('已複製，請貼到 LINE 傳給老師'), fallback); }catch(e){ fallback(); }
+}
+
 function logout(){ session=null; try{ sessionStorage.removeItem('rdlab:session'); }catch(e){} view={page:'login'}; render(); }
 function goHome(){ view={page:'home'}; render(); }
 
@@ -368,6 +451,7 @@ function homeView(){
         <div class="stat"><div class="n">${done.length?Math.round(done.reduce((a,r)=>a+r.best,0)/done.length*10):0}%</div><div class="l">平均答對率</div></div>
       </div>
       <div class="badges zh" style="margin-top:12px">${badges.length?badges.map(b=>`<span>${b}</span>`).join(''):'<span class="muted">完成單元就能獲得徽章！</span>'}</div>
+      ${hasSheet()?`<div style="margin-top:10px"><button class="btn ghost zh" onclick="toast('同步中，請稍候…');syncFromSheet(true)">🔄 同步到老師紀錄表</button></div>`:''}
     </div>
     <div class="levels">${lv}</div>`;
 }
@@ -388,7 +472,46 @@ function teacherView(){
       <div style="display:flex;align-items:center;gap:12px;flex-wrap:wrap"><h1 class="zh" style="color:var(--navy);margin:0">老師後台</h1><span class="sp" style="flex:1"></span><button class="btn ghost" onclick="logout()">返回登入</button></div>
     </div>
     ${sheetPart}
+    ${hasSheet() ? `<div class="card zh">
+      <h2 style="color:var(--navy)">匯入學生救援資料</h2>
+      <p class="muted" style="margin:4px 0 10px">學生在網址後面加 <code>?rescue</code> 開啟救援頁、按「複製全部內容」傳給你後，把整段貼在下面再按「匯入」。只會補上試算表裡還沒有的單元，已經計分的單元不會重複加分。</p>
+      <textarea id="impText" class="zh" style="width:100%;min-height:120px;font-family:monospace;font-size:13px;padding:8px;border:1px solid #c9c3b4;border-radius:10px" placeholder='{"ver":"3.2","stores":[...]}'></textarea>
+      <div class="actions" style="justify-content:flex-start"><button class="btn" id="impBtn" onclick="importRescue()">匯入</button><span id="impMsg" class="muted"></span></div>
+      <div id="impLog" style="font-size:15px"></div>
+    </div>` : ''}
     <div class="card howto zh"><b>設定提醒：</b>班級代碼、老師驗證碼、點數規則與試算表網址都在 <code>config.js</code> 裡，可以用記事本直接修改。</div>`;
+}
+/* 老師匯入學生救援頁的 JSON：把每個已完成單元以「補傳」送進試算表（後端會略過已計分的單元） */
+async function importRescue(){
+  const msg = $('#impMsg'), log = $('#impLog'), btn = $('#impBtn');
+  let j;
+  try{ j = JSON.parse($('#impText').value.trim()); }catch(e){ msg.textContent = '格式不對：請貼上救援頁複製的整段內容'; return; }
+  const stores = (j && j.stores) || [];
+  const recs = [];
+  for(const s of stores){
+    const parts = String(s.key||'').split(':');          // rdlab:班級代碼:姓名
+    if(parts.length < 3) continue;
+    const code = parts[1].toUpperCase(), name = parts.slice(2).join(':');
+    const cls = CFG.classCodes[code] || code;
+    for(const [id, x] of Object.entries((s.data && s.data.units) || {})){
+      const best = bestOf(x); if(best==null) continue;
+      const u = UNITS.find(v=>v.id===id); if(!u) continue;
+      recs.push({name, code, className:cls, level:u.level, unit:u.id, title:u.title,
+        correct:Math.round((x.score||0)/CFG.pointsPerQuestion), score:x.score||0, bonus:x.bonus||0, counted:true,
+        backfill:(x.date||'') + '・老師匯入', cid:'imp-'+code+'-'+name+'-'+u.id, ua:'老師匯入', fails:0});
+    }
+  }
+  for(const r of (j.outbox||[])){ if(r && r.unit && r.name){ r.ua = (r.ua||'') + '・老師匯入'; recs.push(r); } }
+  if(!recs.length){ msg.textContent = '資料裡沒有找到任何完成的單元'; return; }
+  btn.disabled = true; let ok = 0, fail = 0; log.innerHTML = '';
+  for(let i=0;i<recs.length;i++){
+    msg.textContent = `匯入中 ${i+1} / ${recs.length}…`;
+    const res = await sheetPost(recs[i]);
+    if(res.ok) ok++; else { fail++; log.insertAdjacentHTML('beforeend', `<div style="color:var(--bad)">${esc(recs[i].name)} ${esc(recs[i].unit)}：${esc(res.error)}</div>`); }
+  }
+  btn.disabled = false;
+  msg.textContent = `完成：送出 ${ok} 筆${fail?`，失敗 ${fail} 筆（可再按一次匯入重試）`:''}。已經在試算表裡的單元會被自動略過，可到「上傳LOG」查看。`;
+  loadAllRecords();
 }
 let allRecords = [];
 async function loadAllRecords(){
@@ -422,7 +545,7 @@ function renderRecords(){
 }
 function downloadCsv(){
   const rows = [['時間','姓名','班級代碼','班級','等級','單元','標題','答對題數','得點','獎勵點','是否計分'], ...allRecords.map(r=>[r.time,r.name,r.code,r.className,r.level,r.unit,r.title,r.correct,r.score,r.bonus,r.counted?'是':'否'])];
-  const csv = '﻿' + rows.map(r=>r.map(v=>`"${String(v).replace(/"/g,'""')}"`).join(',')).join('\n');
+  const csv = '\uFEFF' + rows.map(r=>r.map(v=>`"${String(v).replace(/"/g,'""')}"`).join(',')).join('\n');
   const a = document.createElement('a'); a.href = URL.createObjectURL(new Blob([csv],{type:'text/csv'})); a.download = '點數紀錄_'+today()+'.csv'; a.click();
 }
 
@@ -517,11 +640,30 @@ function submitQuiz(){
 }
 function retry(){ view.answers={}; view.graded=null; view.step=3; render(); }
 
+/* ---------- 自動更新：伺服器上 version.json 的版本和這頁不同就重新載入（網址不變） ---------- */
+async function checkUpdate(){
+  try{
+    const r = await fetch('version.json?t=' + Date.now(), {cache:'no-store'});
+    const ver = (await r.json()).ver;
+    if(!ver || ver === APP_VER) return;
+    // 正在作答、已經選了答案時不打斷，等之後回到網頁再更新
+    if(view.page==='unit' && view.step===3 && !view.graded && Object.keys(view.answers).length) return;
+    // 防止無限重新整理：同一個版本只自動試一次
+    if(sessionStorage.getItem('rdlab:upd') === ver) return;
+    sessionStorage.setItem('rdlab:upd', ver);
+    location.reload();
+  }catch(e){}
+}
+document.addEventListener('visibilitychange', ()=>{ if(!document.hidden) checkUpdate(); });
+
 /* ---------- 啟動 ---------- */
 (function init(){
+  try{ document.getElementById('ver').textContent = 'v' + APP_VER; }catch(e){}
+  if(/[?&]rescue\b/.test(location.search)){ view={page:'rescue'}; render(); return; }
   try{ const s = sessionStorage.getItem('rdlab:session'); if(s){ session = JSON.parse(s); if(CFG.classCodes[session.code]){ load(); view={page:'home'}; } else session=null; } }catch(e){}
   render();
   if(session) syncFromSheet(); else flushOutbox();
+  checkUpdate();
 })();
 </script>
 </body>
