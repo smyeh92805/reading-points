@@ -19,6 +19,7 @@ window.SITE_CONFIG = {
   // 限時活動：在時間內、指定班級、指定等級的單元全對，獎勵改成 perfectBonus 點（台灣時間）
   // ※ Apps Script（Code.gs）裡的 BONUS_RULES 要寫成一樣，補傳和舊版網頁送來的紀錄才會套用
   specialBonus: [
-    { name: "中級挑戰週", codes: ["GEPT1"], level: "inter", from: "2026-11-20 21:00", to: "2026-11-27 19:00", perfectBonus: 10 }
+    { name: "中級挑戰週", codes: ["GEPT1"], level: "inter", from: "2026-11-20 21:00", to: "2026-11-27 19:00", perfectBonus: 10 },
+    { name: "中級挑戰週（第二週）", codes: ["GEPT1"], level: "inter", from: "2026-11-27 00:00", to: "2026-12-04 19:00", perfectBonus: 10 }
   ]
 };
